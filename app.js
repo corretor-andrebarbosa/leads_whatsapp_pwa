@@ -176,16 +176,83 @@ $("#input-csv").addEventListener("change", async (e) => {
   const r = adicionarLeads(parseCSV(await f.text()), { origem: "CSV", consentimento: $("#captura-consentimento").checked });
   $("#status-captura").textContent = `CSV: ${r.novos} novo(s), ${r.duplicados} duplicado(s).`;
 });
+// Pré-processa a foto para o OCR: amplia, tons de cinza, contraste e
+// binarização. Gera variantes (normal e invertida p/ fundo escuro).
+async function variantesImagem(file) {
+  const bmp = await createImageBitmap(file);
+  const escala = Math.min(2.5, Math.max(1, 2000 / bmp.width));
+  const w = Math.round(bmp.width * escala), h = Math.round(bmp.height * escala);
+  const desenhar = (modo) => {
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, w, h);
+    if (modo === "original") return c;
+    const img = ctx.getImageData(0, 0, w, h), d = img.data;
+    let soma = 0; const cinzas = new Uint8ClampedArray(w * h);
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) { cinzas[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; soma += cinzas[j]; }
+    const media = soma / cinzas.length;
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+      let v = cinzas[j];
+      if (modo === "contraste") v = Math.max(0, Math.min(255, (v - media) * 1.6 + 128));
+      if (modo === "binario") v = v > media * 0.92 ? 255 : 0;
+      if (modo === "invertido") v = 255 - v;
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  };
+  return ["contraste", "binario", "original", "invertido"].map(desenhar);
+}
+
 async function ocr(file) {
   if (!file) return;
-  $("#status-captura").textContent = "Lendo a imagem (OCR no aparelho)...";
+  const status = $("#status-captura");
+  status.textContent = "Preparando a imagem...";
   try {
     if (!window.Tesseract) await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"; s.onload = res; s.onerror = rej; document.head.append(s); });
-    const { data } = await Tesseract.recognize(file, "por", { logger: (m) => { if (m.status === "recognizing text") $("#status-captura").textContent = `Lendo imagem... ${Math.round(m.progress * 100)}%`; } });
-    $("#texto-captura").value = data.text || "";
+    const worker = await Tesseract.createWorker("por", 1, {
+      logger: (m) => { if (m.status === "recognizing text") status.textContent = `Lendo imagem (passagem ${passagem} de ${totalPassagens})... ${Math.round(m.progress * 100)}%`; },
+    });
+    const variantes = await variantesImagem(file);
+    // Passagens complementares: cada variante/modo pega contatos que os outros perdem.
+    const planos = [
+      { img: variantes[0], psm: "6" },  // contraste, bloco uniforme
+      { img: variantes[1], psm: "6" },  // binarizado
+      { img: variantes[2], psm: "4" },  // original, colunas
+      { img: variantes[0], psm: "11" }, // texto esparso (listas soltas)
+      { img: variantes[3], psm: "6" },  // invertido (fundo escuro)
+    ];
+    const totalPassagens = planos.length;
+    let passagem = 0;
+    const textos = [];
+    const encontrados = new Map();
+    for (const plano of planos) {
+      passagem++;
+      await worker.setParameters({ tessedit_pageseg_mode: plano.psm, preserve_interword_spaces: "1" });
+      const { data } = await worker.recognize(plano.img);
+      if (data.text?.trim()) textos.push(data.text.trim());
+      for (const c of extrairContatos(data.text || "")) {
+        const atual = encontrados.get(c.telefone);
+        // Prefere o nome mais completo entre as passagens.
+        if (!atual || c.nome.length > atual.nome.length) encontrados.set(c.telefone, c);
+      }
+      status.textContent = `Passagem ${passagem} de ${totalPassagens}: ${encontrados.size} lead(s) até aqui...`;
+      if (passagem >= 2 && encontrados.size >= 20) break; // lista grande já resolvida
+    }
+    await worker.terminate();
+    const lista = [...encontrados.values()];
+    // Mostra os contatos mesclados em formato limpo para conferência.
+    $("#texto-captura").value = lista.length
+      ? lista.map((c) => `${c.nome} ${formatarTelefone(c.telefone)}`).join("\n")
+      : textos[0] || "";
     $("#captura-origem").value = "Foto/OCR";
-    $("#status-captura").textContent = "Texto extraído. Confira e toque em Processar.";
-  } catch { $("#status-captura").textContent = "Não consegui ler a imagem. Tente foto mais nítida ou cole o texto."; }
+    status.textContent = lista.length
+      ? `${lista.length} lead(s) lido(s) da foto em ${passagem} passagens. Confira os nomes e toque em Processar.`
+      : "Não consegui ler telefones dessa foto. Tente mais perto, com boa luz e sem inclinação.";
+  } catch (e) {
+    console.error(e);
+    status.textContent = "Não consegui ler a imagem. Tente foto mais nítida ou cole o texto.";
+  }
 }
 $("#input-camera").addEventListener("change", (e) => ocr(e.target.files[0]));
 $("#input-galeria").addEventListener("change", (e) => ocr(e.target.files[0]));

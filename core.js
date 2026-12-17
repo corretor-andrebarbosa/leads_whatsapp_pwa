@@ -13,10 +13,10 @@ const DDDS = new Set([11,12,13,14,15,16,17,18,19,21,22,24,27,28,31,32,33,34,35,3
 
 // Corrige confusões típicas de OCR apenas dentro de sequências que parecem telefone.
 export function corrigirOCR(texto) {
-  return String(texto || "").replace(/[+()\-.\s0-9OoIl|SsB]{8,}/g, (trecho) => {
+  return String(texto || "").replace(/(?<![A-Za-zÀ-ÿ])[+()\-.\s0-9OoIl|]{8,}(?![A-Za-zÀ-ÿ])/g, (trecho) => {
     const digitos = trecho.replace(/\D/g, "").length;
     if (digitos < 7) return trecho;
-    return trecho.replace(/[Oo]/g, "0").replace(/[Il|]/g, "1").replace(/S/g, "5").replace(/B/g, "8");
+    return trecho.replace(/[Oo]/g, "0").replace(/[Il|]/g, "1");
   });
 }
 
@@ -61,19 +61,30 @@ function limparNome(trecho) {
 
 // Extrai TODOS os telefones do texto (vários por linha), com nome do entorno.
 export function extrairContatos(textoBruto) {
-  const texto = corrigirOCR(textoBruto);
+  // OCR costuma espaçar dígitos ("9 8 8 6 1") e quebrar nome/telefone em linhas.
+  let texto = corrigirOCR(textoBruto)
+    .replace(/(?<=\d) (?=\d\b)/g, "")
+    .replace(/\b(\d) (\d{3,4})[\s.\-](\d{4})\b/g, "$1$2-$3");
   const achados = [];
   const vistos = new Set();
-  for (const linha of texto.split(/\n+/)) {
+  let nomeAnterior = "";
+  for (const linhaBruta of texto.split(/\n+/)) {
+    const linha = linhaBruta.trim();
+    if (!linha) continue;
     const matches = [...linha.matchAll(RE_TELEFONE)];
     for (const m of matches) {
       const tel = normalizarTelefone(m[0]);
       if (!tel || vistos.has(tel.e164)) continue;
       vistos.add(tel.e164);
-      let nome = limparNome(linha.slice(0, m.index)) || limparNome(linha.slice(m.index + m[0].length));
+      let nome = limparNome(linha.slice(0, m.index)) || limparNome(linha.slice(m.index + m[0].length)) || nomeAnterior;
       if (!nome || nome.length < 2 || /^\d+$/.test(nome)) nome = `Lead ${tel.e164.slice(-4)}`;
       achados.push({ nome, telefone: tel.e164, tipo: tel.tipo, ddd: tel.ddd });
     }
+    // Linha só com nome guarda para o telefone da linha seguinte.
+    if (!matches.length) {
+      const candidato = limparNome(linha);
+      if (candidato && /[A-Za-zÀ-ÿ]{2,}/.test(candidato) && candidato.length <= 60) nomeAnterior = candidato;
+    } else nomeAnterior = "";
   }
   return achados;
 }

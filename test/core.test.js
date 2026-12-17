@@ -32,3 +32,18 @@ test("score, template e link", () => {
   assert.match(aplicarTemplate("Olá {nome}, {imovel}?", lead, {}), /Ana, Pipa Golf/);
   assert.match(linkWhatsApp("5583988619786", "oi você"), /text=oi%20voc%C3%AA/);
 });
+
+test("OCR quebrado: nome em linha separada e dígitos espaçados", () => {
+  const texto = [
+    "João Silva", "(83) 98861-9786",
+    "Maria Santos 21 99256-1041",
+    "Pedro Costa", "83 9 8646 4235",
+    "Ana Lima (83) 9 9912-3456",
+    "Carlos Souza 83987654321",
+    "Beatriz Melo", "+55 83 98123-4567",
+  ].join("\n");
+  const r = extrairContatos(texto);
+  assert.equal(r.length, 6);
+  assert.match(r[0].nome, /João/);
+  assert.match(r[5].nome, /Beatriz/);
+});
